@@ -5,6 +5,8 @@ Shader "MyPBR/PBR"
         _BaseColor("Base Color",Color)=(1,1,1,1)
         _Smoothness("Smoothness",Range(0,1))=0
         _Metallic("Metallic",Range(0,1))=0
+        
+        [Toggle(_SSR_ON)]_EnableSSR("Enable SSR",Float)=0
     }
 
     SubShader
@@ -23,7 +25,8 @@ Shader "MyPBR/PBR"
             #include "PBRLibrary/PBRLighting.hlsl"
             #pragma vertex vert
             #pragma fragment frag
-
+            #pragma shader_feature_local _SSR_ON
+            
             struct a2v
             {
                 float4 postionOS:POSITION;
@@ -63,12 +66,25 @@ Shader "MyPBR/PBR"
                 surfaceData.roughness=1-_Smoothness;
                 surfaceData.normalWS=input.normalWS;
                 float3 viewDirWS=normalize(GetCameraPositionWS()-input.positionWS);
-                float3 finalColor=CustomPBR(surfaceData,mainLight,viewDirWS);
+                float2 screenUV=input.postionCS.xy/_ScreenParams.xy;
+                
+                float3 finalColor=float3(0,0,0);
+                #ifdef _SSR_ON
+                    finalColor=CustomPBR_SSR(surfaceData,mainLight,viewDirWS,screenUV);
+                #else
+                    finalColor=CustomPBR(surfaceData,mainLight,viewDirWS);
+                #endif
+                
                 return float4(finalColor,1);
             }
 
             ENDHLSL
         }
+
+        
+        
+
+
         Pass
         {
             Tags {"LightMode"="DepthNormals"}
@@ -80,26 +96,32 @@ Shader "MyPBR/PBR"
             struct a2f
             {
                 float4 positionOS:POSITION;
+                float3 normalOS:NORMAL;
             };
 
             struct v2f
             {
                 float4 positionCS:SV_POSITION;
+                float3 normalWS:TEXCOORD0;
             };
             
             v2f vert(a2f input)
             {
                 v2f output;
                 output.positionCS=TransformObjectToHClip(input.positionOS);
+                output.normalWS=TransformObjectToWorldNormal(input.normalOS);
                 return output;
             }
             
             float4 frag(v2f input):SV_Target
             {
-                return 0;
+                float3 normalWS=normalize(input.normalWS);
+                return float4(normalWS,1.0f);
             }
             
             ENDHLSL
         }
     }
+    
+    CustomEditor "MyPBRShaderGUI"
 }

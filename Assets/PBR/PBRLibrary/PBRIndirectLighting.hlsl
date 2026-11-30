@@ -13,6 +13,12 @@ SAMPLER(sampler_PrefilterSpecMap);
 TEXTURE2D(_BRDFLUT);
 SAMPLER(sampler_BRDFLUT);
 
+#ifdef _SSR_ON
+TEXTURE2D(_SsrRT);
+SAMPLER(sampler_SsrRT);
+#endif
+
+
 float3 SampleBakeSH(float3 normalWS)
 {
     float x=normalWS.x;
@@ -33,7 +39,7 @@ float3 SampleBakeSH(float3 normalWS)
     return res;
 }
 
-float3 BRDF_IndirectLighting(float3 albedo,float3 normalWS,float3 viewDirWS,float metallic,float roughness,float NdotV,bool useSH=true)
+float3 BRDF_IndirectLighting(float3 albedo,float3 normalWS,float3 viewDirWS,float metallic,float roughness,float NdotV,bool useSH=true,float2 screenUV=float2(0,0))
 {
     normalWS=normalize(normalWS);
     float3 ambient_diffuse=float3(0,0,0);
@@ -52,15 +58,21 @@ float3 BRDF_IndirectLighting(float3 albedo,float3 normalWS,float3 viewDirWS,floa
     
     float3 R=reflect(-viewDirWS,normalWS);
     float mipLevel=roughness*7;
-    float3 filterSpecColor=SAMPLE_TEXTURE2D_LOD(_PrefilterSpecMap,sampler_PrefilterSpecMap,R,mipLevel).rgb;
+    float3 filterSpecColor=SAMPLE_TEXTURECUBE_LOD(_PrefilterSpecMap,sampler_PrefilterSpecMap,R,mipLevel).rgb;
+    #ifdef _SSR_ON
+        float4 ssrColor=SAMPLE_TEXTURE2D_LOD(_SsrRT,sampler_SsrRT,screenUV,mipLevel).rgba;
+        filterSpecColor=lerp(filterSpecColor,ssrColor.rgb,ssrColor.a*(1-roughness));
+       
+    #endif
+    
+    
     float2 brdfLut_uv=float2(NdotV,roughness);
     float2 brdflut=SAMPLE_TEXTURE2D(_BRDFLUT,sampler_BRDFLUT,brdfLut_uv).rg;
     float3 specular=filterSpecColor*(_F0*brdflut.x+brdflut.y);
-    
-    
      return diffuse + specular;
      //return filterSpecColor;
 }
+
 
 
 #endif

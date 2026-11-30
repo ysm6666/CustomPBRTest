@@ -308,23 +308,26 @@ Shader "SSS/SSSLit"
             struct a2f
             {
                 float4 positionOS:POSITION;
+                float3 normalOS:NORMAL;
             };
 
             struct v2f
             {
                 float4 positionCS:SV_POSITION;
+                float3 normalWS:TEXCOORD0;
             };
             
             v2f vert(a2f input)
             {
                 v2f output;
                 output.positionCS=TransformObjectToHClip(input.positionOS);
+                output.normalWS=TransformObjectToWorldNormal(input.normalOS);
                 return output;
             }
             
             float4 frag(v2f input):SV_Target
             {
-                return 0;
+                return float4(input.normalWS,0);
             }
             
             ENDHLSL

@@ -1,9 +1,11 @@
-# Unity URP 自定义 PBR 与 SSS 渲染实践
+# Unity URP 自定义渲染实践（PBR / SSS / SSAO / SSR）
 
-基于 Universal Render Pipeline（URP）的两项渲染实践：**自定义 PBR 与 IBL**，探索直接光照、环境光照及烘焙；**屏幕空间次表面散射（SSS）与透射**，探索 Burley 扩散、厚度估计与前向合成。两个模块分别提供效果对比、实现代码与学习文档。
+基于 Universal Render Pipeline（URP）的渲染实践，涵盖**自定义 PBR 与 IBL**、**屏幕空间次表面散射（SSS）与透射**、**屏幕空间环境光遮蔽（SSAO）**与**屏幕空间反射（SSR）**，分别提供实现代码、效果说明与学习文档。
 
 - [PBR 与 IBL](#pbr)：[效果](#pbr-preview) · [原理与功能](#pbr-features) · [实现结构](#pbr-structure) · [使用](#pbr-usage) · [学习文档](#pbr-docs)
 - [SSS 与透射](#sss)：[效果](#sss-preview) · [原理与功能](#sss-features) · [实现结构](#sss-structure) · [使用](#sss-usage) · [学习文档](#sss-docs)
+- [SSAO 环境光遮蔽](#ssao)：[原理与功能](#ssao-features) · [实现结构](#ssao-structure) · [使用](#ssao-usage) · [学习文档](#ssao-docs)
+- [SSR 屏幕空间反射](#ssr)：[原理与功能](#ssr-features) · [实现结构](#ssr-structure) · [使用](#ssr-usage) · [学习文档](#ssr-docs)
 - [运行环境](#environment)
 
 <a id="pbr"></a>
@@ -159,6 +161,107 @@ Assets/SSS-TEST/
 | [SSS 学习笔记](Assets/SSS-TEST/LearnSSS/SSS学习笔记.md) | BSSRDF、扩散剖面与屏幕空间近似 |
 | [SSS 次表面散射](Assets/SSS-TEST/LearnSSS/SSS次表面散射.md) | 参考文章：Participating Media、BSSRDF、Normalized Diffusion |
 | [Unity 实现 SSS 皮肤次表面散射](Assets/SSS-TEST/LearnSSS/Unity实现SSS皮肤次表面散射.md) | 参考文章：URP 下参考 HDRP 的皮肤 SSS 实现 |
+
+<a id="ssao"></a>
+## SSAO 环境光遮蔽
+
+基于 URP 的屏幕空间环境光遮蔽（Screen Space Ambient Occlusion）实现，通过法线对齐半球随机采样与分离模糊增强场景几何接触阴影与立体感。
+
+<a id="ssao-features"></a>
+### 原理与功能
+
+- **切线空间半球采样**：C# 端预生成 64 个近密远疏非线性分布的半球随机向量，配合 `4×4` 随机旋转向量构建 TBN 矩阵，打散固定采样造成的条纹噪点。
+- **深度重建与遮蔽判定**：从 `_CameraDepthTexture` 与 `_CameraNormalsTexture` 重建观察空间位置与法线，将采样点投影回屏幕对比场景深度，并通过 `smoothstep` 进行范围衰减（Range Check），避免远景边缘产生错误黑边。
+- **分离模糊与合成**：执行水平 + 垂直两趟分离模糊去除旋转噪点，最终通过 `Blend DstColor Zero` 正片叠底叠回相机颜色缓冲。
+
+<a id="ssao-structure"></a>
+### 实现结构
+
+```text
+Depth + Normals（URP DepthNormals 输入）
+    ↓
+SSAO 计算（64 次半球采样 + 4×4 TBN 旋转 → _SSAOTexture）
+    ↓
+水平 / 垂直分离模糊 → 正片叠底合成回相机颜色缓冲
+```
+
+```text
+Assets/SSAO/
+├── CustomSSAO.cs        URP RendererFeature（采样向量生成、RT 管理与模糊合成）
+├── CustomSSAO.shader    SSAO 采样、水平/垂直模糊与 Multiply 合成 Pass
+├── SSAO实现思路.md      实现思路与原理笔记
+└── Image/               原理与效果配图
+```
+
+<a id="ssao-usage"></a>
+### 使用流程
+
+1. 在 URP Renderer 资源上添加 `Custom SSAO` Feature。
+2. `Ssao Shader` 选择 `CustomSSAO.shader` 对应的 Shader，按需调整 `Sample Radius`、`Blur Spread` 与 `Render Pass Event`（默认 `AfterRenderingOpaques`）。
+
+<a id="ssao-docs"></a>
+### 学习文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [SSAO 实现思路](Assets/SSAO/SSAO实现思路.md) | 半球采样、TBN 随机旋转、Range Check 与分离模糊笔记 |
+
+<a id="ssr"></a>
+## SSR 屏幕空间反射
+
+基于 URP Forward 管线的屏幕空间反射实现：通过透视校正光线步进、二分求交与 Jitter Dither 降低步数与消除断层，并将反射结果接入 `MyPBR/PBR` 间接镜面反射以保持能量守恒。
+
+<a id="ssr-features"></a>
+### 原理与功能
+
+- **独立 DepthNormals 补写**：在 `CustomSSRRenderFeature` 内自建 `_DepthRT`（`D32_SFloat`）与 `_NormalRT`（`R16G16B16A16_SFloat`），渲染 `0 ~ 2550` 队列的 `DepthNormals` Pass，使 `2550` 队列的反射物体也能参与深度/法线重建。
+- **透视校正屏幕步进**：将观察空间反射射线在近平面处截断并投影至屏幕空间，采用 `1/z` 线性插值还原每一步观察空间深度，避免近处漏采样、远处过采样。
+- **二分求交 + Jitter Dither + 模糊**：采用 `4×4` Bayer Dither 矩阵扰动步进起点以打散横切台阶，命中后在 `[i-1, i]` 区间进行二分查找收敛交点并做 `_Thickness` 厚度剔除，最后执行水平 + 垂直模糊输出至 `_SsrRT`。
+- **PBR 材质预设联动**：`MyPBR/PBR` 通过 `MyPBRShaderGUI` 提供 `Enable SSR` 开关（自动切换 `_SSR_ON` 并将渲染队列调整至 `2550`，排在 `RenderOpaques` 与 `_CameraOpaqueTexture` 拷贝之后、`RenderTransparents` 之前），在 `PBRIndirectLighting.hlsl` 中与预滤波 IBL 贴图 `lerp` 混合后再乘 `EnvBRDF`。
+
+<a id="ssr-structure"></a>
+### 实现结构
+
+```text
+RenderOpaques (0~2500) → CopyColor (_CameraOpaqueTexture)
+    ↓
+DepthNormals (0~2550 → _DepthRT + _NormalRT)
+    ↓
+SSR Raymarching (1/z 透视校正 + Dither + 二分) → 水平/垂直模糊 → _SsrRT
+    ↓
+RenderTransparents (2550 队列 MyPBR/PBR 采样 _SsrRT 与 IBL 混合)
+```
+
+```text
+Assets/SSR/
+├── CustomSSRRenderFeature.cs          URP RendererFeature（DepthNormals 补写、步进与模糊）
+├── CustomSSR.shader                   透视校正步进、二分求交、Dither 与分离模糊 Pass
+└── ScreenSpaceReflection_中文翻译.md  Lettier SSR 教程中文翻译与 1/z 透视校正数学推导
+
+Assets/PBR/
+├── MyPBR.shader                       Enable SSR 开关与 _SSR_ON 变体分支
+├── PBRLibrary/PBRIndirectLighting.hlsl  _SsrRT 与预滤波 IBL 混合
+└── Script/Editor/MyPBRShaderGUI.cs    切换 Enable SSR 时自动调整渲染队列（2000 ↔ 2550）
+```
+
+<a id="ssr-usage"></a>
+### 使用流程
+
+1. 在 URP Renderer 资源上添加 `Custom SSR Render Feature`，`Ssr Shader` 选择 `Custom/CustomSSR`。
+2. 调整 Feature 参数：`Max Reflect Distance`、`Step Scale`、`Thickness`、`Max Step Count` 与 `Blur Scale`。
+3. 在使用 `MyPBR/PBR` 的材质 Inspector 中勾选 `Enable SSR`（材质队列自动切换为 `2550`）。
+
+**已知局限**
+
+- 单层屏幕空间深度无法获取屏幕外或被前景遮挡的背面/墙面几何信息（被遮挡区域会按厚度剔除并回退至 IBL）。
+- 同处 `2550` 队列的反射物体未进入 `_CameraOpaqueTexture`，不支持同队列物体互相反射。
+
+<a id="ssr-docs"></a>
+### 学习文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [Screen Space Reflection 中文翻译与透视校正推导](Assets/SSR/ScreenSpaceReflection_中文翻译.md) | SSR 完整中文翻译及屏幕空间 `1/z` 透视校正步进数学推导 |
 
 <a id="environment"></a>
 ## 运行环境
